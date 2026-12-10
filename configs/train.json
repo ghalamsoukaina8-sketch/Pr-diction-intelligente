@@ -1,0 +1,11 @@
+{
+  "seed": 42,
+  "test_fraction": 0.2,
+  "validation_fraction": 0.2,
+  "coverage": 0.9,
+  "min_price": 50000,
+  "max_price": 30000000,
+  "min_surface": 15,
+  "max_surface": 1000,
+  "forest_trees": 60
+}

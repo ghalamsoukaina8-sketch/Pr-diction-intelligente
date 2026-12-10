@@ -1,2 +1,90 @@
 # Pr-diction-intelligente
 Intelligent Real Estate Price Prediction using Machine Learning
+
+Projet 05 · EMSI Tanger · Estimation du prix d’annonce d’un appartement au Maroc.
+
+## Démarrage avec Docker Desktop
+
+Depuis la racine du dépôt, avec Python 3.13 et Docker Compose v2.
+
+```powershell
+python scripts/download_data.py
+docker compose --profile training build
+docker compose up -d --wait mlflow
+docker compose --profile training run --rm train
+docker compose up -d api ui
+```
+
+- [Streamlit](http://localhost:8501) pour saisir un bien et afficher l’estimation.
+- [Swagger](http://localhost:8000/docs) pour tester l’API.
+- [MLflow](http://localhost:5000) pour comparer les essais et récupérer le pipeline.
+
+Docker conserve le modèle, les runs et l’historique SQLite dans le volume `runtime`.
+Après un réentraînement, exécuter `docker compose restart api` pour charger le nouveau modèle.
+`docker compose down` arrête la pile et conserve le volume.
+
+## Démarrage sous Windows sans Docker
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/download_data.py
+.\.venv\Scripts\python.exe -m pytest -q
+New-Item -ItemType Directory -Force runtime | Out-Null
+.\.venv\Scripts\mlflow.exe server --backend-store-uri sqlite:///runtime/mlflow.db --artifacts-destination ./runtime/mlartifacts
+```
+
+Laisser MLflow ouvert. Dans trois terminaux, tous à la racine du projet, exécuter dans l’ordre.
+
+```powershell
+.\.venv\Scripts\python.exe -m estate.train
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn estate.api:app
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run estate/ui.py
+```
+
+Redémarrer Uvicorn après un réentraînement. Les variables `MLFLOW_TRACKING_URI`, `MODEL_PATH`,
+`HISTORY_DB` et `API_URL` permettent de modifier les emplacements par défaut.
+
+## API
+
+- `GET /health` vérifie qu’un modèle est chargé et renvoie sa version.
+- `POST /prices/predict` renvoie le prix en MAD, la plage indicative, les variations par variable, la version et les alertes.
+- `GET /models/metrics` expose MAE, RMSE, R², l’erreur par ville et la couverture observée.
+
+```powershell
+$body = @{city='Casablanca'; district='Maarif'; surface=80; bedrooms=2; bathrooms=1; age='6-10 ans'} | ConvertTo-Json
+Invoke-RestMethod http://localhost:8000/prices/predict -Method Post -ContentType application/json -Body $body
+```
+
+## Entraînement et suivi
+
+Le chapitre 5 du cours guide le découpage, la comparaison des modèles et le suivi des
+expériences. Le pipeline compare une régression linéaire, une forêt aléatoire et un
+gradient boosting. Les annonces partageant les mêmes variables sont regroupées lors du
+découpage. Le pipeline ajuste l’imputation et l’encodage sur l’entraînement, sélectionne
+le modèle par MAE sur la validation et utilise un sous-ensemble distinct pour calibrer une
+plage à couverture nominale de 90 %. Le jeu de test sert au bilan final.
+MLflow journalise la configuration, l’empreinte du CSV, les métriques et le pipeline retenu.
+Les erreurs par ville sont publiées à partir de 20 observations de test par ville.
+
+Les facteurs affichés comparent la prédiction à celle obtenue en remplaçant une variable
+par sa médiane ou modalité la plus fréquente à l’entraînement. Ils décrivent une sensibilité
+locale du modèle. Les écarts entre villes et la couverture réelle se lisent dans les métriques.
+L’âge du bien est disponible dans le CSV. L’état intérieur structuré reste à documenter et à collecter.
+
+## Travail d’équipe
+
+- **Données et ML** · valider le nettoyage, les seuils configurés et les erreurs par ville.
+- **API et persistance** · stabiliser les contrats, compléter l’authentification et les rôles, définir les règles d’accès à l’historique.
+- **Interface** · améliorer la saisie, l’explication des résultats et l’historique par utilisateur.
+- **Intégration** · maintenir le packaging, les tests, la documentation et préparer la démo.
+
+Cette base fournit une démo locale sans comptes ni rôles. L’historique de session est accessible
+dans Streamlit et l’API conserve un journal local des estimations dans SQLite.
+Les sources et les conditions d’utilisation figurent dans [Données](data/README.md).

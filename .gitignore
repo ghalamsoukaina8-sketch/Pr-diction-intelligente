@@ -1,0 +1,13 @@
+/.venv/
+/.pytest_cache/
+__pycache__/
+*.pyc
+/runtime/
+/mlruns/
+/data/raw/*
+/data/reference/*.geojson
+/Appartements.csv
+/Cahier_des_Charges_Projet05_Prediction_Immobilier.docx
+/Diagramme_classes_dev.*
+/sequence.png
+/usecase_dev.png

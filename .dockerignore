@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!estate/
+!estate/**
+!configs/
+!configs/**

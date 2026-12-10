@@ -1,0 +1,38 @@
+x-app: &app
+  image: emsi-estate:local
+  build: .
+services:
+  mlflow:
+    <<: *app
+    command: [mlflow, server, --host, 0.0.0.0, --backend-store-uri, "sqlite:////app/runtime/mlflow.db", --artifacts-destination, /app/runtime/mlartifacts, --allowed-hosts, "localhost:5000,127.0.0.1:5000,mlflow:5000"]
+    ports: ["127.0.0.1:5000:5000"]
+    volumes: ["runtime:/app/runtime"]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://localhost:5000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  train:
+    <<: *app
+    profiles: [training]
+    command: [python, -m, estate.train]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    volumes: ["runtime:/app/runtime", "./data/raw:/app/data/raw:ro"]
+  api:
+    <<: *app
+    command: [uvicorn, estate.api:app, --host, 0.0.0.0]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["runtime:/app/runtime"]
+  ui:
+    <<: *app
+    command: [streamlit, run, estate/ui.py, --server.address, 0.0.0.0, --server.headless, "true"]
+    environment:
+      API_URL: http://api:8000
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on: [api]
+volumes:
+  runtime:
