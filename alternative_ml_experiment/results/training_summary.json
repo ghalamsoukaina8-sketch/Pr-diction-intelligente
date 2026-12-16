@@ -1,0 +1,49 @@
+{
+  "rows": {
+    "raw": 2930,
+    "duplicates_removed": 0,
+    "kept": 2925,
+    "excluded": 5
+  },
+  "train_rows": 2340,
+  "test_rows": 585,
+  "models": {
+    "Linear Regression": {
+      "test": {
+        "MAE": 15755.39017313129,
+        "RMSE": 23903.683937327623,
+        "R2": 0.919634257861134
+      },
+      "cv_mae": 17289.318549614083,
+      "params": {}
+    },
+    "Random Forest": {
+      "test": {
+        "MAE": 15041.083654577442,
+        "RMSE": 23538.270538658267,
+        "R2": 0.9220725645166065
+      },
+      "cv_mae": 16970.367055241786,
+      "params": {
+        "model__max_depth": 16,
+        "model__min_samples_leaf": 2,
+        "model__n_estimators": 300
+      }
+    },
+    "Gradient Boosting": {
+      "test": {
+        "MAE": 13819.725614913821,
+        "RMSE": 20743.789288831835,
+        "R2": 0.9394774150597252
+      },
+      "cv_mae": 15533.267301537842,
+      "params": {
+        "model__learning_rate": 0.1,
+        "model__max_depth": 3,
+        "model__n_estimators": 250
+      }
+    }
+  },
+  "selected_model": "Gradient Boosting",
+  "selection_rule": "Plus faible MAE moyenne en validation crois\u00e9e sur l'entra\u00eenement."
+}
