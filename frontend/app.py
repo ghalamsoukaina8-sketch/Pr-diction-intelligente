@@ -7,7 +7,6 @@ import streamlit as st
 
 from service import build_payload, predict, probe
 
-AGE_OPTIONS = ["", "Neuf", "1-5 ans", "6-10 ans", "11-20 ans", "21+ ans"]
 DISCLAIMER = (
     "Cette estimation est générée automatiquement par un modèle statistique à titre indicatif uniquement. "
     "Elle ne constitue ni une offre commerciale, ni une expertise immobilière officielle, fiscale ou juridique. "
@@ -44,7 +43,6 @@ def remember(payload, result):
         "Surface (m²)": payload["surface"],
         "Chambres": payload["bedrooms"],
         "Salles de bain": payload["bathrooms"],
-        "Âge": payload["age"] or "Non précisé",
         "Prix (MAD)": int(round(result["price_mad"])),
         "Minimum (MAD)": None if low is None else int(round(low)),
         "Maximum (MAD)": None if high is None else int(round(high)),
@@ -79,11 +77,10 @@ with form_col:
         surface = st.number_input("Surface habitable (m²)", min_value=0.0, max_value=10000.0, value=80.0, step=1.0)
         bedrooms = st.number_input("Chambres", min_value=0, max_value=20, value=2, step=1)
         bathrooms = st.number_input("Salles de bain", min_value=0, max_value=20, value=1, step=1)
-        age = st.selectbox("Âge du bien", AGE_OPTIONS, format_func=lambda value: value or "Non précisé")
         submitted = st.form_submit_button("Estimer le prix", use_container_width=True)
 
 if submitted:
-    payload = build_payload(city, district, surface, bedrooms, bathrooms, age)
+    payload = build_payload(city, district, surface, bedrooms, bathrooms, "")
     outcome = predict(payload)
     if outcome["ok"]:
         st.session_state.last = {"payload": payload, "result": outcome}
@@ -105,7 +102,6 @@ with result_col:
             f"{', ' + payload['district'] if payload['district'] else ''}"
             f" · {payload['surface']:g} m² · {payload['bedrooms']} chambre(s)"
             f" · {payload['bathrooms']} salle(s) de bain"
-            f" · {payload['age'] or 'âge non précisé'}"
         )
         if not outcome["ok"]:
             for error in outcome["errors"]:
