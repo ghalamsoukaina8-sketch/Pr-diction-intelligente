@@ -53,5 +53,13 @@ services:
       API_URL: http://api:8000
     ports: ["127.0.0.1:8501:8501"]
     depends_on: [api]
+  frontend:
+    <<: *app
+    command: [streamlit, run, frontend/app.py, --server.address, 0.0.0.0, --server.headless, "true"]
+    environment:
+      API_URL: http://api:8000
+      AUTH_REFRESH_DAYS: ${AUTH_REFRESH_DAYS:-7}
+    ports: ["127.0.0.1:8502:8501"]
+    depends_on: [api]
 volumes:
   runtime:

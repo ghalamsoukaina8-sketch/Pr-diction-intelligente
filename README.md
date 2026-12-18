@@ -5,22 +5,36 @@ Projet 05 · EMSI Tanger · Estimation du prix d’annonce d’un appartement au
 
 ## Démarrage avec Docker Desktop
 
-Depuis la racine du dépôt, avec Python 3.13 et Docker Compose v2.
+Prérequis : Docker Desktop (avec Docker Compose v2), Git et Python 3.13 pour télécharger
+les données. Depuis la racine du dépôt :
 
 ```powershell
+git switch feature/auth-admin-statistiques
 python scripts/download_data.py
+Copy-Item .env.example .env
+# Éditer .env : renseigner AUTH_SECRET et, pour recevoir les vrais e-mails,
+# SMTP_HOST / SMTP_PORT / SMTP_SECURITY / SMTP_USER / SMTP_PASSWORD / SMTP_FROM.
 docker compose --profile training build
 docker compose up -d --wait mlflow
 docker compose --profile training run --rm train
-docker compose up -d api ui
+docker compose up -d api ui frontend
 ```
 
-- [Streamlit](http://localhost:8501) pour saisir un bien et afficher l’estimation.
+- [Interface sécurisée (nouvelle)](http://localhost:8502) : inscription, connexion, estimation et espace administrateur.
+- [Ancienne interface Streamlit](http://localhost:8501) : `estate/ui.py`, conservée sans authentification.
 - [Swagger](http://localhost:8000/docs) pour tester l’API.
 - [MLflow](http://localhost:5000) pour comparer les essais et récupérer le pipeline.
 
+Sans SMTP configuré, laisser `AUTH_DEV_MODE=false` en production ou passer
+`AUTH_DEV_MODE=true` pour le développement local : le code de vérification est alors
+journalisé côté API (`docker compose logs api`) et jamais affiché dans l’interface.
+Le compte administrateur par défaut est créé automatiquement avec `ADMIN_EMAIL` /
+`ADMIN_PASSWORD` (`admin@estate.com` / `Admin1234!` par défaut).
+
 Docker conserve le modèle, les runs et l’historique SQLite dans le volume `runtime`.
 Après un réentraînement, exécuter `docker compose restart api` pour charger le nouveau modèle.
+Après une modification de `frontend/app.py`, exécuter
+`docker compose up -d --build frontend` pour reconstruire l’image.
 `docker compose down` arrête la pile et conserve le volume.
 
 ## Démarrage sous Windows sans Docker
@@ -45,11 +59,16 @@ Laisser MLflow ouvert. Dans trois terminaux, tous à la racine du projet, exécu
 ```
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run estate/ui.py
+.\.venv\Scripts\python.exe -m streamlit run frontend/app.py
 ```
 
+L’ancienne interface `estate/ui.py` reste disponible avec
+`.\.venv\Scripts\python.exe -m streamlit run estate/ui.py`.
+
 Redémarrer Uvicorn après un réentraînement. Les variables `MLFLOW_TRACKING_URI`, `MODEL_PATH`,
-`HISTORY_DB` et `API_URL` permettent de modifier les emplacements par défaut.
+`HISTORY_DB`, `API_URL` et `AUTH_SECRET` permettent de modifier les emplacements et secrets
+par défaut. Pour la nouvelle interface, configurer aussi `AUTH_DEV_MODE` et les variables
+`SMTP_*` si la vérification d’e-mail réelle est souhaitée.
 
 ## Comptes, authentification et audit
 
