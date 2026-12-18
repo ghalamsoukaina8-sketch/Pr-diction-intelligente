@@ -51,6 +51,87 @@ Laisser MLflow ouvert. Dans trois terminaux, tous à la racine du projet, exécu
 Redémarrer Uvicorn après un réentraînement. Les variables `MLFLOW_TRACKING_URI`, `MODEL_PATH`,
 `HISTORY_DB` et `API_URL` permettent de modifier les emplacements par défaut.
 
+## Comptes, authentification et audit
+
+L’interface `frontend/app.py` ajoute un espace client sécurisé :
+
+- inscription avec vérification de l’adresse e-mail par code à 6 chiffres ;
+- connexion par JWT d’accès (cookie `httpOnly`, 15 min par défaut) et jeton de rafraîchissement
+  (cookie `httpOnly`, 7 jours) avec rotation et détection de réutilisation ;
+- historique des estimations par utilisateur, conservé dans SQLite (`runtime/app.db`) ;
+- espace administrateur : utilisateurs, historique global, statistiques et journal d’audit
+  (`audit_logs`) avec export CSV ;
+- journalisation des actions sensibles (connexions réussies/échouées, inscriptions, prédictions,
+  suppressions, actions d’administration) sans jamais stocker mots de passe ni jetons.
+
+Comptes de démonstration :
+
+- administrateur : `admin@estate.com` / `Admin1234!` (créé au démarrage par
+  `compose.yaml` s’il n’existe pas) ;
+- utilisateur de démonstration : `demo@example.com` / `Demo1234!` (présent dans la base
+  de démonstration initiale ; pour le recréer :
+  `docker compose run --rm api python scripts/create_user.py --email demo@example.com --password Demo1234! --name "Demo User"`).
+
+### Vérification d’adresse par e-mail réel (SMTP)
+
+Dès que `SMTP_HOST` est renseigné, les codes à 6 chiffres sont envoyés par SMTP réel
+et ne sont **jamais** renvoyés dans la réponse JSON ni affichés dans l’interface.
+Le mode développement (`AUTH_DEV_MODE=true`, désactivé par défaut ; code uniquement
+journalisé côté API, jamais affiché dans l’interface) ne s’applique que si `SMTP_HOST`
+est vide. En production, garder `AUTH_DEV_MODE=false` pour refuser l’inscription
+(HTTP 503) tant que SMTP n’est pas configuré.
+
+La session est conservée au rafraîchissement de la page : le jeton de rafraîchissement
+est stocké dans un cookie du navigateur (`estate_refresh`), renouvelé automatiquement
+via `POST /auth/refresh`, et la page active (`page=Administration`, onglet admin) est
+conservée dans l’URL.
+
+Configurer dans `.env` (ou variables d’environnement) :
+
+```dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USER=moncompte@gmail.com
+SMTP_PASSWORD=mot_de_passe_application
+SMTP_FROM=moncompte@gmail.com
+SMTP_FROM_NAME=Estimation immobilière
+```
+
+- `SMTP_SECURITY=starttls` (port 587), `ssl` (port 465) ou `none` (relais local) ;
+  si la variable est vide, le port 465 utilise `ssl` et les autres `starttls`.
+- `SMTP_FROM` peut être une adresse seule ou `Nom <adresse>` ; `SMTP_FROM_NAME`
+  prioritaire pour le nom affiché.
+- `SMTP_TIMEOUT` (15 s par défaut) et `SMTP_CA_FILE` (bundle CA privé) sont optionnels.
+- En cas d’échec SMTP, l’inscription est annulée et l’API répond 502 avec un message
+  générique ; aucun code de secours n’est renvoyé. L’échec est tracé dans `audit_logs`
+  sans mot de passe ni code.
+- Le code est valable `AUTH_CODE_TTL_MINUTES` minutes (15 par défaut), à usage unique,
+  5 tentatives maximum, avec un délai de 60 s entre deux renvois.
+
+Les autres variables `AUTH_SECRET`, `AUTH_ACCESS_MINUTES`, `AUTH_REFRESH_DAYS`,
+`COOKIE_SECURE` et `APP_DB` configurent la sécurité et le stockage (voir `.env.example`).
+
+### Statistiques complètes et classement des modèles
+
+L’onglet administrateur **Statistiques & modèles** (`GET /admin/statistics`) affiche :
+
+- vue d’ensemble (utilisateurs, estimations, activité 7/30 jours, audits) ;
+- moyenne, médiane, minimum, maximum, écart-type, surface moyenne, prix moyen au m²
+  et marge moyenne des estimations enregistrées ;
+- classement de tous les modèles évalués (MAE/RMSE/R² validation et test, rang,
+  modèle sélectionné, qualité « Bon / Acceptable / Moyen / Faible » selon le R² test) ;
+- couverture de la fourchette cible vs observée et statut de calibration ;
+- fiabilité du modèle par ville sur le jeu de test (ratio vs MAE globale, « Bon »,
+  « Correct » ou « À surveiller ») ;
+- moyennes/estimations par ville et par version du modèle, volume des 30 derniers jours.
+
+Endpoints principaux : `POST /auth/register`, `POST /auth/verify-email`,
+`POST /auth/resend-code`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`,
+`GET /auth/me`, `GET/DELETE /history`, `GET /admin/users`, `PATCH /admin/users/{id}`,
+`POST /admin/users/{id}/revoke`, `GET/DELETE /admin/estimates`, `GET /admin/statistics`,
+`GET /admin/stats`, `GET /admin/audit`, `GET /admin/audit/export.csv`.
+
 ## API
 
 - `GET /health` vérifie qu’un modèle est chargé et renvoie sa version.

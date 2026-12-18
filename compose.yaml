@@ -25,6 +25,25 @@ services:
   api:
     <<: *app
     command: [uvicorn, estate.api:app, --host, 0.0.0.0]
+    environment:
+      APP_DB: /app/runtime/app.db
+      AUTH_SECRET: ${AUTH_SECRET:-dev-secret-change-me-in-production}
+      AUTH_ACCESS_MINUTES: ${AUTH_ACCESS_MINUTES:-15}
+      AUTH_REFRESH_DAYS: ${AUTH_REFRESH_DAYS:-7}
+      AUTH_DEV_MODE: ${AUTH_DEV_MODE:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Estimation immobilière}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-15}
+      SMTP_CA_FILE: ${SMTP_CA_FILE:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@estate.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin1234!}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrateur}
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["runtime:/app/runtime"]
   ui:
