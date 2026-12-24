@@ -128,7 +128,7 @@ class ApiClient:
     def __init__(self, base_url=None, client=None, cookies=None):
         self.base_url = (base_url or API_URL).rstrip("/")
         self.cookies = dict(cookies or {})
-        self._client = client
+        self._client = client or httpx.Client(trust_env=False)
 
     # -- low level ---------------------------------------------------------
     def _store_cookies(self, response):
@@ -150,12 +150,11 @@ class ApiClient:
         kwargs = {
             "json": json_body,
             "headers": headers or None,
-            "timeout": TIMEOUT,
+            "timeout": 25 if path in ("/auth/register", "/auth/forgot-password", "/auth/resend-code") else TIMEOUT,
         }
-        if self._client is not None:
-            response = self._client.request(method, url, **kwargs)
-        else:
-            response = httpx.request(method, url, **kwargs)
+        if isinstance(self._client, httpx.Client):
+            self._client.cookies.clear()
+        response = self._client.request(method, url, **kwargs)
         self._store_cookies(response)
         return response
 
@@ -314,10 +313,38 @@ class ApiClient:
             "ok": True,
             "demo": False,
             "id": body.get("id"),
+            "shap": body.get("shap_log_price", {}),
+            "model_version": body.get("model_version", ""),
             "price_mad": price,
             "range_mad": price_range if usable_range else None,
             "warnings": [item for item in body.get("warnings") or [] if isinstance(item, str)],
         }
+
+    def _mapping(self, path):
+        try:
+            response = self._request("GET", path)
+            return response.json() if response.is_success else {}
+        except httpx.RequestError:
+            return {}
+
+    def account_action(self, path, payload):
+        method = "PATCH" if path == "profile" else "POST"
+        try:
+            response = self._request(method, "/auth/" + path, json_body=payload)
+        except httpx.RequestError:
+            return False, "Service indisponible."
+        if response.is_success:
+            return True, response.json()["message"]
+        return False, _detail(response) or "Opération impossible."
+
+    def auth_options(self):
+        return self._mapping("/auth/options")
+
+    def model_report(self):
+        return self._mapping("/models/metrics")
+
+    def locations(self):
+        return self._mapping("/locations")
 
     def history(self, limit=50, offset=0):
         query = urlencode({"limit": limit, "offset": offset})

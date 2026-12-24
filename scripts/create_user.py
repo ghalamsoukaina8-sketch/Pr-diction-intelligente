@@ -34,7 +34,7 @@ def main():
             raise SystemExit(f"Un compte existe déjà pour {email}.")
         cursor = connection.execute(
             """INSERT INTO users (email, full_name, password_hash, role, is_verified, is_active, created_at, verified_at)
-               VALUES (?, ?, ?, ?, 1, 1, ?, ?)""",
+               VALUES (?, ?, ?, ?, 1, 1, ?, ?) RETURNING id""",
             (
                 email,
                 args.name,
@@ -44,7 +44,8 @@ def main():
                 now,
             ),
         )
-    print(f"Compte {'admin' if args.admin else 'utilisateur'} créé : {email} (id={cursor.lastrowid})")
+        user_id = cursor.fetchone()["id"]
+    print(f"Compte {'admin' if args.admin else 'utilisateur'} créé : {email} (id={user_id})")
 
 
 if __name__ == "__main__":

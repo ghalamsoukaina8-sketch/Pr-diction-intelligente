@@ -3,6 +3,7 @@
 import os
 import sqlite3
 from contextlib import contextmanager
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -107,6 +108,14 @@ def db_path():
     return Path(os.getenv("APP_DB", "runtime/app.db"))
 
 
+class PostgresSession:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, sql, parameters=()):
+        return self.connection.execute(sql.replace("?", "%s"), parameters)
+
+
 def connect():
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,8 +126,21 @@ def connect():
     return connection
 
 
+@lru_cache(maxsize=1)
+def pg_pool(url):
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    return ConnectionPool(url, min_size=2, max_size=12, timeout=5,
+                          kwargs={"row_factory": dict_row}, open=True)
+
+
 @contextmanager
 def database():
+    if url := os.getenv("DATABASE_URL"):
+        with pg_pool(url).connection() as connection:
+            yield PostgresSession(connection)
+        return
     connection = connect()
     try:
         yield connection
@@ -139,8 +161,14 @@ def _ensure_columns(connection, table, columns):
 
 def init_db():
     """Create tables/indexes if missing and migrate the legacy estimates table."""
+    if os.getenv("DATABASE_URL"):
+        with database() as connection:
+            connection.execute("SELECT id FROM users LIMIT 0")
+        return
     with database() as connection:
         connection.execute("PRAGMA journal_mode = WAL")
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='estimates'").fetchone():
+            _ensure_columns(connection, "estimates", {"user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL"})
         connection.executescript(SCHEMA)
         # Legacy SQLite databases created by the first version of the project.
         _ensure_columns(connection, "estimates", {

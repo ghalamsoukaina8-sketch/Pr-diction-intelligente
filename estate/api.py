@@ -1,4 +1,8 @@
 import csv
+from bisect import bisect_right
+from time import perf_counter
+from uuid import uuid4
+from prometheus_client import Histogram, make_asgi_app
 import io
 import json
 import os
@@ -16,6 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from estate.accounts import router as accounts_router
 from estate.audit import log_audit
 from estate.auth import (
     ACCESS_COOKIE,
@@ -53,7 +58,11 @@ from estate.db import database, init_db, parse_utc, utc_now
 
 @asynccontextmanager
 async def lifespan(app):
+    from estate.auth import auth_secret
+    auth_secret()
     init_db()
+    if os.getenv("MODEL_PATH") and Path(os.environ["MODEL_PATH"]).is_file():
+        bundle()
     admin = bootstrap_admin()
     log_audit(
         "app.startup",
@@ -63,7 +72,40 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Estimation immobilière Maroc", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Estimation immobilière Maroc", version="1.0.0", lifespan=lifespan)
+
+
+LATENCY = Histogram("estate_request_seconds", "HTTP duration", ["route", "status"])
+app.include_router(accounts_router)
+app.mount("/metrics", make_asgi_app())
+
+
+@app.middleware("http")
+async def trace(request: Request, call_next):
+    request.state.request_id = uuid4().hex
+    start = perf_counter()
+    response = await call_next(request)
+    route = getattr(request.scope.get("route"), "path", "other")
+    LATENCY.labels(route, response.status_code).observe(perf_counter() - start)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
+
+
+@app.get("/live")
+def live():
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready():
+    with database() as connection:
+        connection.execute("SELECT 1 FROM users LIMIT 1")
+    return health()
+
+
+@app.get("/locations")
+def locations(user=Depends(get_current_user)):
+    return bundle().get("districts", {})
 
 
 class RegisterIn(BaseModel):
@@ -76,6 +118,8 @@ class RegisterIn(BaseModel):
     @field_validator("password")
     @classmethod
     def password_strength(cls, value):
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Maximum 72 octets.")
         if not any(char.isalpha() for char in value) or not any(char.isdigit() for char in value):
             raise ValueError("Le mot de passe doit contenir au moins une lettre et un chiffre.")
         return value
@@ -139,7 +183,7 @@ def _new_verification_code(connection, user_id, purpose="verify_email"):
     code = generate_verification_code()
     cursor = connection.execute(
         """INSERT INTO verification_codes (user_id, code_hash, purpose, expires_at, created_at)
-           VALUES (?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?) RETURNING id""",
         (
             user_id,
             hash_verification_code(user_id, purpose, code),
@@ -148,7 +192,7 @@ def _new_verification_code(connection, user_id, purpose="verify_email"):
             utc_now(),
         ),
     )
-    return code, cursor.lastrowid
+    return code, cursor.fetchone()["id"]
 
 
 def estimate_item(row):
@@ -179,11 +223,20 @@ def estimate_item(row):
 # ---------------------------------------------------------------------------
 
 
+def manual_approval():
+    return email_mode() == "unconfigured" and os.getenv("ADMIN_APPROVAL") == "true"
+
+
+@app.get("/auth/options")
+def auth_options():
+    return {"manual": manual_approval(), "email": email_mode() == "smtp"}
+
+
 @app.post("/auth/register", status_code=201)
 def register(payload: RegisterIn, request: Request):
     email = _normalize_email(payload.email)
     mode = email_mode()
-    if mode == "unconfigured":
+    if mode == "unconfigured" and not manual_approval():
         log_audit(
             "auth.register",
             actor_email=email,
@@ -202,11 +255,12 @@ def register(payload: RegisterIn, request: Request):
         if existing is None:
             cursor = connection.execute(
                 """INSERT INTO users (email, full_name, password_hash, role, is_verified, is_active, created_at)
-                   VALUES (?, ?, ?, 'user', 0, 1, ?)""",
+                   VALUES (?, ?, ?, 'user', 0, 1, ?) RETURNING id""",
                 (email, payload.full_name, hash_password(payload.password), now),
             )
-            user_id = cursor.lastrowid
-            code, _ = _new_verification_code(connection, user_id)
+            user_id = cursor.fetchone()["id"]
+            if not manual_approval():
+                code, _ = _new_verification_code(connection, user_id)
     if existing is not None:
         log_audit(
             "auth.register",
@@ -217,6 +271,9 @@ def register(payload: RegisterIn, request: Request):
         )
         raise HTTPException(409, "Un compte existe déjà avec cet e-mail.")
 
+    if manual_approval():
+        log_audit("auth.register.pending", actor_email=email, entity_type="user", entity_id=user_id, request=request)
+        return {"email": email, "manual": True, "message": "Demande enregistrée. Un administrateur doit confirmer votre identité et activer le compte."}
     try:
         sent_mode = send_verification_code(email, code)
     except EmailDeliveryError as exc:
@@ -415,6 +472,14 @@ def resend_code(payload: ResendCodeIn, request: Request):
 @app.post("/auth/login")
 def login(payload: LoginIn, response: Response, request: Request):
     email = _normalize_email(payload.email)
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    with database() as connection:
+        failures = connection.execute(
+            "SELECT COUNT(*) AS total FROM audit_logs WHERE action='auth.login' AND status='failure' AND actor_email=? AND timestamp>=?",
+            (email, cutoff),
+        ).fetchone()["total"]
+    if failures >= 10:
+        raise HTTPException(429, "Trop de tentatives. Réessayez dans cinq minutes.")
     failure = None
     user_row = None
     with database() as connection:
@@ -422,7 +487,7 @@ def login(payload: LoginIn, response: Response, request: Request):
     if user_row is None or not verify_password(payload.password, user_row["password_hash"]):
         failure = ("invalid_credentials", 401, "E-mail ou mot de passe incorrect.")
     elif not user_row["is_verified"]:
-        failure = ("unverified", 403, "Veuillez vérifier votre adresse e-mail avant de vous connecter.")
+        failure = ("unverified", 403, "En attente de validation par un administrateur." if manual_approval() else "Veuillez vérifier votre adresse e-mail avant de vous connecter.")
     elif not user_row["is_active"]:
         failure = ("inactive", 403, "Compte désactivé. Contactez un administrateur.")
 
@@ -477,7 +542,7 @@ def refresh(request: Request, response: Response):
                            rt.revoked_at AS rt_revoked_at, u.*
                     FROM refresh_tokens rt
                     JOIN users u ON u.id = rt.user_id
-                    WHERE rt.token_hash = ?""",
+                    WHERE rt.token_hash = ?{' FOR UPDATE' if os.getenv('DATABASE_URL') else ''}""",
                 (token_hash,),
             ).fetchone()
             if row is not None:
@@ -598,15 +663,15 @@ def logout(request: Request, response: Response):
 # ---------------------------------------------------------------------------
 
 
-@lru_cache
-def load_model(path):
+@lru_cache(maxsize=1)
+def load_model(path, modified):
     return joblib.load(path)
 
 
 def bundle():
     path = Path(os.getenv("MODEL_PATH", "runtime/model.joblib"))
     try:
-        return load_model(path)
+        return load_model(path, path.stat().st_mtime_ns)
     except FileNotFoundError as exc:
         raise HTTPException(503, "Entraînez le modèle avant de lancer l’estimation.") from exc
 
@@ -638,26 +703,39 @@ def predict(apartment: Apartment, request: Request, user=Depends(get_current_use
 
     values = apartment.model_dump()
     rows = [values, *[{**values, feature: active["baseline"][feature]} for feature in FEATURES]]
-    predictions = active["model"].predict(pd.DataFrame(rows, columns=FEATURES)).clip(0)
+    options = {"thread_count": 2} if active["report"].get("model") == "catboost" else {}
+    predictions = active["model"].predict(pd.DataFrame(rows, columns=FEATURES), **options).clip(0)
     price = float(predictions[0])
-    radius = active["report"]["radius_mad"]
+    report = active["report"]
+    radius = report["radius_mad"]
+    if "radii" in report:
+        radius = report["radii"][bisect_right(report["price_bands"], price)]
     low, high = active["surface_bounds"]
     warnings = []
     if apartment.city not in active["cities"]:
         warnings.append("Ville absente du jeu d’apprentissage.")
+    elif apartment.district and active.get("districts") and apartment.district not in active["districts"][apartment.city]:
+        warnings.append("Quartier inconnu dans cette ville. Estimation moins fiable.")
     if not low <= apartment.surface <= high:
         warnings.append("Surface atypique dans le jeu d’apprentissage.")
     version = active["report"]["version"]
     range_low = round(max(0, price - radius))
     range_high = round(price + radius)
     rounded_price = round(price)
+    contributions = {}
+    if report.get("model") == "catboost":
+        from catboost import Pool
+        from estate.data import CATEGORICAL
+        sample = Pool(pd.DataFrame([values], columns=FEATURES), cat_features=CATEGORICAL)
+        effects = active["model"].get_feature_importance(sample, type="ShapValues", thread_count=2)[0]
+        contributions = dict(zip(FEATURES, effects[:-1].tolist()))
 
     with database() as connection:
         cursor = connection.execute(
             """INSERT INTO estimates (
                 user_id, timestamp, city, district, surface, bedrooms, bathrooms, age,
                 estimate, range_low, range_high, model_version, warnings
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
             (
                 user["id"],
                 utc_now(),
@@ -674,7 +752,7 @@ def predict(apartment: Apartment, request: Request, user=Depends(get_current_use
                 json.dumps(warnings, ensure_ascii=False),
             ),
         )
-        estimate_id = cursor.lastrowid
+        estimate_id = cursor.fetchone()["id"]
 
     log_audit(
         "prediction.create",
@@ -689,10 +767,14 @@ def predict(apartment: Apartment, request: Request, user=Depends(get_current_use
             "price_mad": rounded_price,
             "model_version": version,
             "warnings_count": len(warnings),
+            "request_id": request.state.request_id,
+            "git_sha": report.get("git_sha"),
+            "dataset_sha256": report.get("dataset_sha256"),
         },
         request=request,
     )
     return {
+        "shap_log_price": contributions,
         "id": estimate_id,
         "price_mad": rounded_price,
         "range_mad": [range_low, range_high],
@@ -713,8 +795,8 @@ def user_history(
 ):
     with database() as connection:
         total = connection.execute(
-            "SELECT COUNT(*) FROM estimates WHERE user_id = ?", (user["id"],)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS total FROM estimates WHERE user_id = ?", (user["id"],)
+        ).fetchone()["total"]
         rows = connection.execute(
             """SELECT * FROM estimates WHERE user_id = ?
                ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?""",
@@ -801,10 +883,10 @@ def admin_users(
         params = [like, like]
     with database() as connection:
         total = connection.execute(
-            f"SELECT COUNT(*) FROM users u {where}", params
-        ).fetchone()[0]
+            f"SELECT COUNT(*) AS total FROM users u {where}", params
+        ).fetchone()["total"]
         rows = connection.execute(
-            f"""SELECT u.*, (SELECT COUNT(*) FROM estimates e WHERE e.user_id = u.id) AS predictions_count
+            f"""SELECT u.*, (SELECT COUNT(*) AS total FROM estimates e WHERE e.user_id = u.id) AS predictions_count
                 FROM users u {where} ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?""",
             (*params, limit, offset),
         ).fetchall()
@@ -852,8 +934,8 @@ def admin_update_user(
                 or changes.get("is_active") is False
             ):
                 active_admins = connection.execute(
-                    "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1"
-                ).fetchone()[0]
+                    "SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND is_active = 1"
+                ).fetchone()["total"]
                 if active_admins <= 1:
                     error = "L'application doit conserver au moins un administrateur actif."
             if error is None:
@@ -987,8 +1069,8 @@ def admin_estimates(
     base = "FROM estimates e LEFT JOIN users u ON u.id = e.user_id"
     with database() as connection:
         total = connection.execute(
-            f"SELECT COUNT(*) {base} {where}", params
-        ).fetchone()[0]
+            f"SELECT COUNT(*) AS total {base} {where}", params
+        ).fetchone()["total"]
         rows = connection.execute(
             f"""SELECT e.*, u.email AS user_email, u.full_name AS user_full_name
                 {base} {where} ORDER BY e.timestamp DESC, e.id DESC LIMIT ? OFFSET ?""",
@@ -1149,6 +1231,9 @@ def _estimate_groups(rows, field, total):
 
 
 MODEL_LABELS = {
+    "catboost": "CatBoost",
+    "lightgbm": "LightGBM",
+    "xgboost": "XGBoost",
     "linear": "Régression linéaire",
     "random_forest": "Forêt aléatoire",
     "gradient_boosting": "Gradient boosting",
@@ -1320,18 +1405,18 @@ def admin_statistics(request: Request, admin=Depends(require_admin)):
     now = datetime.now(timezone.utc)
     with database() as connection:
         users = {
-            "total": connection.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+            "total": connection.execute("SELECT COUNT(*) AS total FROM users").fetchone()["total"],
             "verified": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE is_verified = 1"
-            ).fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE is_verified = 1"
+            ).fetchone()["total"],
             "active": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1"
-            ).fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE is_active = 1"
+            ).fetchone()["total"],
             "admins": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin'"
-            ).fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE role = 'admin'"
+            ).fetchone()["total"],
         }
-        total_audit_events = connection.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
+        total_audit_events = connection.execute("SELECT COUNT(*) AS total FROM audit_logs").fetchone()["total"]
         rows = connection.execute(
             """SELECT timestamp, city, surface, estimate, range_low, range_high, model_version
                FROM estimates"""
@@ -1363,21 +1448,21 @@ def admin_stats(request: Request, admin=Depends(require_admin)):
     week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     with database() as connection:
         stats = {
-            "total_users": connection.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+            "total_users": connection.execute("SELECT COUNT(*) AS total FROM users").fetchone()["total"],
             "verified_users": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE is_verified = 1"
-            ).fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE is_verified = 1"
+            ).fetchone()["total"],
             "active_users": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE is_active = 1"
-            ).fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE is_active = 1"
+            ).fetchone()["total"],
             "admins": connection.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin'"
-            ).fetchone()[0],
-            "total_estimates": connection.execute("SELECT COUNT(*) FROM estimates").fetchone()[0],
+                "SELECT COUNT(*) AS total FROM users WHERE role = 'admin'"
+            ).fetchone()["total"],
+            "total_estimates": connection.execute("SELECT COUNT(*) AS total FROM estimates").fetchone()["total"],
             "estimates_last_7_days": connection.execute(
-                "SELECT COUNT(*) FROM estimates WHERE timestamp >= ?", (week_ago,)
-            ).fetchone()[0],
-            "total_audit_events": connection.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0],
+                "SELECT COUNT(*) AS total FROM estimates WHERE timestamp >= ?", (week_ago,)
+            ).fetchone()["total"],
+            "total_audit_events": connection.execute("SELECT COUNT(*) AS total FROM audit_logs").fetchone()["total"],
         }
     log_audit("admin.stats.view", actor=admin, status="success", request=request)
     return stats
@@ -1446,8 +1531,8 @@ def admin_audit(
     where, params = _audit_filters(actor_email, action, status, date_from, date_to)
     with database() as connection:
         total = connection.execute(
-            f"SELECT COUNT(*) FROM audit_logs {where}", params
-        ).fetchone()[0]
+            f"SELECT COUNT(*) AS total FROM audit_logs {where}", params
+        ).fetchone()["total"]
         rows = connection.execute(
             f"""SELECT * FROM audit_logs {where}
                 ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?""",

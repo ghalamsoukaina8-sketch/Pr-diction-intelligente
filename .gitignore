@@ -14,3 +14,7 @@ __pycache__/
 /Diagramme_classes_dev.*
 /sequence.png
 /usecase_dev.png
+
+.coverage*
+.ruff_cache/
+coverage.xml

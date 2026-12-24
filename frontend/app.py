@@ -4,22 +4,16 @@ import json
 import math
 import os
 from datetime import datetime
-from pathlib import Path
+
 
 import altair as alt
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
+
 
 from service import ApiClient, build_payload
 
-REFRESH_BROWSER_COOKIE = "estate_refresh"
-REFRESH_COOKIE_MAX_AGE = max(1, int(float(os.getenv("AUTH_REFRESH_DAYS", "7")) * 24 * 60 * 60))
 ADMIN_SECTIONS = ["Utilisateurs", "Historique global", "Statistiques & modèles", "Audits"]
-_cookie_bridge = components.declare_component(
-    "estate_cookie_bridge", path=str(Path(__file__).parent / "cookie_bridge")
-)
-
 DISCLAIMER = (
     "Cette estimation est générée automatiquement par un modèle statistique à titre indicatif uniquement. "
     "Elle ne constitue ni une offre commerciale, ni une expertise immobilière officielle, fiscale ou juridique. "
@@ -189,39 +183,6 @@ def get_api():
     return st.session_state.api
 
 
-def write_browser_cookie(name, value, max_age):
-    _cookie_bridge(
-        name=name,
-        value=value or "",
-        max_age=int(max_age),
-        key="estate_cookie_bridge_widget",
-        default=None,
-    )
-
-
-def read_browser_cookie(name):
-    try:
-        cookies = st.context.cookies
-        if cookies is None:
-            return None
-        value = cookies.get(name)
-    except Exception:
-        return None
-    return value or None
-
-
-def sync_browser_cookies(api):
-    if st.session_state.pop("pending_cookie_clear", False):
-        write_browser_cookie(REFRESH_BROWSER_COOKIE, "", 0)
-        return
-    if st.session_state.get("user") is not None and api.cookies.get("refresh_token"):
-        write_browser_cookie(
-            REFRESH_BROWSER_COOKIE,
-            api.cookies["refresh_token"],
-            REFRESH_COOKIE_MAX_AGE,
-        )
-
-
 if "user" not in st.session_state:
     st.session_state.user = None
 if "last" not in st.session_state:
@@ -240,22 +201,11 @@ if "audit_filters" not in st.session_state:
 
 api = get_api()
 
-if st.session_state.user is None:
-    stored_refresh = read_browser_cookie(REFRESH_BROWSER_COOKIE)
-    if stored_refresh:
-        restored = api.restore_session(stored_refresh)
-        if restored.get("ok"):
-            st.session_state.user = restored["user"]
-        elif restored.get("unauthorized"):
-            api.clear_cookies()
-            st.session_state.pending_cookie_clear = True
-
-
 def do_logout(message=None):
     api.logout()
     st.session_state.user = None
     st.session_state.last = None
-    st.session_state.pending_cookie_clear = True
+
     for key in ("nav_page", "admin_tabs"):
         st.session_state.pop(key, None)
     st.query_params.clear()
@@ -273,15 +223,15 @@ def render_auth():
     if st.session_state.get("flash"):
         st.warning(st.session_state.pop("flash"))
 
-    login_tab, register_tab, verify_tab = st.tabs(
-        ["Connexion", "Créer un compte", "Vérifier mon e-mail"]
-    )
+    manual = api.auth_options().get("manual", False)
+    tabs = st.tabs(["Connexion", "Créer un compte"] + ([] if manual else ["Vérifier mon e-mail"]))
+    login_tab, register_tab = tabs[:2]
 
     with login_tab:
         with st.form("login_form"):
             email = st.text_input("E-mail", key="login_email", placeholder="vous@exemple.com")
             password = st.text_input("Mot de passe", type="password", key="login_password")
-            submitted = st.form_submit_button("Se connecter", use_container_width=True)
+            submitted = st.form_submit_button("Se connecter", width="stretch")
         if submitted:
             if not email.strip() or not password:
                 st.error("Indiquez votre e-mail et votre mot de passe.")
@@ -294,6 +244,19 @@ def render_auth():
                 else:
                     st.error(outcome["error"])
 
+        if api.auth_options().get("email"):
+            with st.expander("Mot de passe oublié"):
+                address = st.text_input("Adresse du compte", key="recovery_email")
+                if st.button("Recevoir un code"):
+                    ok, message = api.account_action("forgot-password", {"email": address})
+                    (st.success if ok else st.error)(message)
+                with st.form("reset"):
+                    code = st.text_input("Code reçu", max_chars=6)
+                    password = st.text_input("Nouveau mot de passe", type="password")
+                    if st.form_submit_button("Réinitialiser"):
+                        ok, message = api.account_action("reset-password", {"email": address, "code": code, "password": password})
+                        (st.success if ok else st.error)(message)
+
     with register_tab:
         with st.form("register_form"):
             full_name = st.text_input("Nom complet", key="register_name")
@@ -304,7 +267,7 @@ def render_auth():
                 key="register_password",
             )
             confirm = st.text_input("Confirmer le mot de passe", type="password", key="register_confirm")
-            register = st.form_submit_button("Créer mon compte", use_container_width=True)
+            register = st.form_submit_button("Créer mon compte", width="stretch")
         if register:
             if not reg_email.strip():
                 st.error("Indiquez votre adresse e-mail.")
@@ -315,6 +278,9 @@ def render_auth():
             else:
                 outcome = api.register(full_name.strip(), reg_email.strip(), reg_password)
                 if outcome["ok"]:
+                    if outcome.get("manual"):
+                        st.success(outcome["message"])
+                        return
                     registered_email = outcome.get("email", reg_email.strip().lower())
                     st.session_state.pending_email = registered_email
                     st.session_state["verify_email"] = registered_email
@@ -326,7 +292,9 @@ def render_auth():
                 else:
                     st.error(outcome["error"])
 
-    with verify_tab:
+    if manual:
+        return
+    with tabs[2]:
         with st.form("verify_form"):
             verify_email = st.text_input(
                 "E-mail",
@@ -335,7 +303,7 @@ def render_auth():
                 placeholder="vous@exemple.com",
             )
             code = st.text_input("Code à 6 chiffres", max_chars=6, key="verify_code")
-            verify = st.form_submit_button("Vérifier mon e-mail", use_container_width=True)
+            verify = st.form_submit_button("Vérifier mon e-mail", width="stretch")
         if verify:
             outcome = api.verify_email(verify_email.strip(), code.strip())
             if outcome["ok"]:
@@ -362,7 +330,7 @@ def render_estimation(user):
         "proviennent du service d'estimation déjà entraîné, en dirhams."
     )
     if status != "ready":
-        st.warning(f"Mode démonstration. {status_message}")
+        st.warning(f"{status_message}")
     else:
         st.success("Le service d'estimation répond.")
     st.caption(DISCLAIMER)
@@ -371,18 +339,21 @@ def render_estimation(user):
 
     with form_col:
         st.subheader("Le bien")
+        locations = api.locations()
+        city = st.selectbox("Ville", sorted(locations), format_func=str.title) if locations else st.text_input("Ville")
         with st.form("estimate"):
-            city = st.text_input("Ville", placeholder="Casablanca")
-            district = st.text_input("Quartier", placeholder="Maarif")
+            districts = sorted(set(locations.get(city, [])) - {""})
+            district = st.selectbox("Quartier", ["", *districts], format_func=lambda v: v.title() or "Non précisé") if districts else st.text_input("Quartier")
+            age = st.selectbox("Âge du bien", ["", "Neuf", "1-5 ans", "6-10 ans", "11-20 ans", "21+ ans"], format_func=lambda v: v or "Non précisé")
             surface = st.number_input(
-                "Surface habitable (m²)", min_value=0.0, max_value=10000.0, value=80.0, step=1.0
+                "Surface habitable (m²)", min_value=15.0, max_value=1000.0, value=80.0, step=1.0
             )
             bedrooms = st.number_input("Chambres", min_value=0, max_value=20, value=2, step=1)
             bathrooms = st.number_input("Salles de bain", min_value=0, max_value=20, value=1, step=1)
-            submitted = st.form_submit_button("Estimer le prix", use_container_width=True)
+            submitted = st.form_submit_button("Estimer le prix", width="stretch")
 
     if submitted:
-        payload = build_payload(city, district, surface, bedrooms, bathrooms, "")
+        payload = build_payload(city, district, surface, bedrooms, bathrooms, age)
         outcome = api.predict(payload)
         if outcome.get("unauthorized"):
             do_logout("Session expirée ou accès refusé. Veuillez vous reconnecter.")
@@ -409,7 +380,7 @@ def render_estimation(user):
                 for error in outcome["errors"]:
                     st.error(error)
                 if outcome.get("demo"):
-                    st.info("Mode démonstration : aucun prix n'a été inventé.")
+                    st.info("Réessayez lorsque le service sera disponible.")
             else:
                 price_col, range_col = st.columns(2)
                 price_col.metric("Prix estimé", format_mad(outcome["price_mad"]))
@@ -418,6 +389,23 @@ def render_estimation(user):
                     range_col.metric("Fourchette", f"{format_mad(low)} – {format_mad(high)}")
                 else:
                     range_col.metric("Fourchette", "Non communiquée")
+                st.metric("Prix au m²", format_mad(outcome["price_mad"] / payload["surface"]))
+                st.caption(f"Estimation {outcome['id']} · Modèle {outcome['model_version']}")
+                if outcome["shap"]:
+                    labels = dict(city="Ville", district="Quartier", bedrooms="Chambres",
+                                  bathrooms="Salles de bain", surface="Surface", age="Âge")
+                    st.caption("Effets SHAP sur le logarithme du prix par rapport à la référence du modèle.")
+                    st.bar_chart(pd.DataFrame({"Effet": {labels[k]: v for k, v in outcome["shap"].items()}}), horizontal=True)
+                from fpdf import FPDF
+                pdf = FPDF()
+                pdf.add_page()
+                pdf.set_font("Helvetica", size=13)
+                for line in ["Estimation immobilière indicative", payload["city"].title(),
+                             payload["district"].title(), f"{payload['surface']} m²",
+                             format_mad(outcome["price_mad"]), f"Intervalle MAD {outcome['range_mad']}",
+                             f"Version {outcome['model_version']}"]:
+                    pdf.multi_cell(0, 9, line.encode("latin-1", "replace").decode("latin-1"), new_x="LMARGIN")
+                st.download_button("Télécharger la fiche PDF", bytes(pdf.output()), "estimation.pdf", "application/pdf")
                 for warning in outcome["warnings"]:
                     st.warning(warning)
 
@@ -461,7 +449,13 @@ def render_estimation(user):
             f"{format_mad(price) if price is not None else '—'}"
         )
 
-    st.dataframe(rows, hide_index=True, use_container_width=True)
+    search = st.text_input("Filtrer les estimations par ville ou quartier").strip().casefold()
+    visible = [row for row in rows if search in f"{row['Ville']} {row['Quartier']}".casefold()]
+    st.dataframe(visible, hide_index=True, width="stretch")
+    comparison = st.multiselect("Comparer jusqu’à trois biens", list(labels), format_func=labels.get, max_selections=3)
+    if len(comparison) >= 2:
+        selected_rows = [row for item, row in zip(items, rows) if item["id"] in comparison]
+        st.table(pd.DataFrame(selected_rows).T)
     st.caption(f"{history.get('total', len(items))} estimation(s) enregistrée(s) pour {user['email']}.")
     options = [item["id"] for item in items]
     selected = st.selectbox(
@@ -470,7 +464,8 @@ def render_estimation(user):
         format_func=lambda value: labels.get(value, str(value)),
         key="history_delete_select",
     )
-    if st.button("Supprimer cette estimation", key="history_delete_button"):
+    confirm_delete = st.checkbox("Confirmer la suppression de cette estimation")
+    if st.button("Supprimer cette estimation", key="history_delete_button", disabled=not confirm_delete):
         result = api.delete_history(selected)
         if result.get("ok"):
             st.success("Estimation supprimée.")
@@ -482,6 +477,8 @@ def render_estimation(user):
 
 
 def render_admin_users():
+    if api.auth_options().get("manual"):
+        st.info("Confirmez l’identité du demandeur avant de cocher Vérifié. Aucun e-mail automatique ne sera envoyé.")
     outcome = api.admin_users(limit=200)
     if not outcome.get("ok"):
         st.error(outcome.get("error") or "Liste indisponible.")
@@ -507,7 +504,7 @@ def render_admin_users():
             for item in items
         ],
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     labels = {
@@ -530,7 +527,7 @@ def render_admin_users():
     with st.form("admin_user_form"):
         st.markdown(f"**Modifier {target['email']}**")
         is_verified = st.checkbox(
-            "E-mail vérifié", value=bool(target["is_verified"]), key=f"admin_verified_{selected}"
+            "Identité vérifiée", value=bool(target["is_verified"]), key=f"admin_verified_{selected}"
         )
         is_active = st.checkbox(
             "Compte actif", value=bool(target["is_active"]), key=f"admin_active_{selected}"
@@ -609,7 +606,7 @@ def render_admin_estimates():
             f"{item.get('user_email') or '—'} — {item.get('city')} — "
             f"{format_mad(price) if price is not None else '—'}"
         )
-    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.dataframe(rows, hide_index=True, width="stretch")
     ids = [item["id"] for item in items]
     selected = st.selectbox(
         "Sélectionner une estimation à supprimer",
@@ -1212,7 +1209,7 @@ def render_admin_stats():
                     - **Version du modèle** : `{models.get('version') or '—'}`
                     - **Run ID** : `{models.get('run_id') or '—'}`
                     - **URI MLflow** : `{models.get('mlflow_model_uri') or '—'}`
-                    - **Rayon de la fourchette** : {format_mad(models.get('radius_mad'))}
+                    - **Rayon global de référence** : {format_mad(models.get('radius_mad'))}
                     - **Empreinte du jeu de données** : `{models.get('dataset_sha256') or '—'}`
                     """
                 )
@@ -1490,7 +1487,7 @@ def render_admin_audits():
             for item in items
         ],
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
     export_col, download_col = st.columns(2)
     with export_col:
@@ -1520,6 +1517,11 @@ def render_admin_audits():
 
 def render_admin(user):
     st.title("Administration")
+    report = api.model_report()
+    if report.get("version"):
+        tracking = os.getenv("MLFLOW_PUBLIC_URL", "http://127.0.0.1:5005")
+        st.link_button("Voir le modèle actif dans MLflow", f"{tracking}/#/experiments/{report.get('experiment_id', '1')}/runs/{report['version']}")
+        st.caption(f"Version {report.get('registry_version', '—')} · Git {report.get('git_sha', '—')[:10]}")
     requested_tab = st.query_params.get("admin_tab")
     default_tab = requested_tab if requested_tab in ADMIN_SECTIONS else ADMIN_SECTIONS[0]
 
@@ -1571,7 +1573,14 @@ else:
         st.markdown(f"**{user.get('full_name') or user['email']}**")
         st.caption(user["email"])
         st.caption("Rôle : Administrateur" if user.get("role") == "admin" else "Rôle : Utilisateur")
-        if st.button("Se déconnecter", use_container_width=True, key="sidebar_logout"):
+        with st.expander("Modifier mon profil"):
+            name = st.text_input("Nom", value=user.get("full_name", ""))
+            if st.button("Enregistrer le profil"):
+                ok, message = api.account_action("profile", {"full_name": name})
+                if ok:
+                    st.rerun()
+                st.error(message)
+        if st.button("Se déconnecter", width="stretch", key="sidebar_logout"):
             do_logout()
         if st.session_state.get("flash"):
             st.info(st.session_state.get("flash"))
@@ -1598,5 +1607,5 @@ else:
     else:
         render_estimation(user)
 
-    sync_browser_cookies(api)
+
     st.caption(f"Service consulté : {os.getenv('API_URL', 'http://localhost:8000')}")

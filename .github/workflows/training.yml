@@ -1,0 +1,24 @@
+name: Train and evaluate
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    env:
+      MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+      OMP_NUM_THREADS: '3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python scripts/download_data.py
+      - run: python -m estate.train
+      - run: python -m scripts.promote
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evaluation
+          path: mlruns/**/evaluation.json
+          if-no-files-found: error

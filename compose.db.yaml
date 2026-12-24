@@ -1,0 +1,17 @@
+name: estate-release
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: estate
+      POSTGRES_DB: estate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing database password}
+    ports: ["127.0.0.1:55435:5432"]
+    volumes: ["database:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U estate -d estate"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  database:

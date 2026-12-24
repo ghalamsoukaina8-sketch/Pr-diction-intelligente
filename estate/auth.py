@@ -27,7 +27,10 @@ RESEND_COOLDOWN_SECONDS = 60
 
 
 def auth_secret():
-    return os.getenv("AUTH_SECRET") or "dev-secret-change-me-in-production"
+    secret = os.environ["AUTH_SECRET"]
+    if not secret or secret.startswith(("dev-secret-", "change-me-")):
+        raise RuntimeError("Configure AUTH_SECRET")
+    return secret
 
 
 def access_token_seconds():
@@ -111,10 +114,10 @@ def create_refresh_token(connection, user_id, family_id=None, replaces_id=None):
     ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     cursor = connection.execute(
         """INSERT INTO refresh_tokens (user_id, token_hash, family_id, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?) RETURNING id""",
         (user_id, hash_refresh_token(raw_token), family, now, expires_at),
     )
-    token_id = cursor.lastrowid
+    token_id = cursor.fetchone()["id"]
     if replaces_id is not None:
         connection.execute(
             "UPDATE refresh_tokens SET revoked_at = ?, replaced_by_id = ? WHERE id = ?",
@@ -148,7 +151,7 @@ def revoke_access_jti(connection, payload):
         else utc_now()
     )
     connection.execute(
-        "INSERT OR REPLACE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
+        "INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT (jti) DO UPDATE SET expires_at=excluded.expires_at",
         (jti, expires_at),
     )
 
@@ -458,7 +461,7 @@ def bootstrap_admin():
         cursor = connection.execute(
             """INSERT INTO users (
                 email, full_name, password_hash, role, is_verified, is_active, created_at, verified_at
-            ) VALUES (?, ?, ?, 'admin', 1, 1, ?, ?)""",
+            ) VALUES (?, ?, ?, 'admin', 1, 1, ?, ?) RETURNING id""",
             (
                 email,
                 (os.getenv("ADMIN_NAME") or "Administrateur").strip(),
@@ -467,7 +470,7 @@ def bootstrap_admin():
                 now,
             ),
         )
-        row = connection.execute("SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        row = connection.execute("SELECT * FROM users WHERE id = ?", (cursor.fetchone()["id"],)).fetchone()
         return public_user(row)
 
 
