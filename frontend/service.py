@@ -1,6 +1,7 @@
 """Appels vers l'API de Bilal. Aucun prix n'est calculé ici."""
 
 import os
+import threading
 from urllib.parse import urlencode
 
 import httpx
@@ -126,6 +127,7 @@ class ApiClient:
     """Small stateful HTTP client; stores API cookies in memory for this Streamlit session."""
 
     def __init__(self, base_url=None, client=None, cookies=None):
+        self._lock = threading.RLock()
         self.base_url = (base_url or API_URL).rstrip("/")
         self.cookies = dict(cookies or {})
         self._client = client or httpx.Client(trust_env=False)
@@ -159,6 +161,10 @@ class ApiClient:
         return response
 
     def _request(self, method, path, json_body=None, retry=True):
+        with self._lock:
+            return self._locked_request(method, path, json_body, retry)
+
+    def _locked_request(self, method, path, json_body, retry):
         response = self._send(method, path, json_body=json_body)
         if response.status_code == 401 and retry and path not in AUTH_NO_REFRESH:
             if self.cookies.get("refresh_token"):

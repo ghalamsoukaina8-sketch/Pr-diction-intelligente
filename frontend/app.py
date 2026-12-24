@@ -12,6 +12,7 @@ import streamlit as st
 
 
 from service import ApiClient, build_payload
+from tab_session import forget, resume, sessions
 
 ADMIN_SECTIONS = ["Utilisateurs", "Historique global", "Statistiques & modèles", "Audits"]
 DISCLAIMER = (
@@ -222,9 +223,11 @@ if "audit_filters" not in st.session_state:
         "limit": 100,
     }
 
+resume()
 api = get_api()
 
 def do_logout(message=None):
+    forget()
     api.logout()
     st.session_state.user = None
     st.session_state.last = None
@@ -261,6 +264,7 @@ def render_auth():
             else:
                 outcome = api.login(email.strip(), password)
                 if outcome["ok"]:
+                    st.session_state.tab_handle = sessions().create(api)
                     st.session_state.user = outcome["user"]
                     st.session_state.last = None
                     st.rerun()
@@ -1580,16 +1584,24 @@ def render_admin(user):
 if st.session_state.get("flash") and st.session_state.user is None:
     pass  # rendered inside render_auth
 
-if st.session_state.user is not None:
+if st.session_state.user is not None or st.session_state.get("restoring"):
     checked = api.me()
     if checked.get("ok"):
+        st.session_state.pop("restoring", None)
         st.session_state.user = checked["user"]
     elif checked.get("unauthorized"):
+        forget()
         api.clear_cookies()
         st.session_state.user = None
         st.session_state.last = None
         st.session_state.flash = "Session expirée ou compte désactivé. Veuillez vous reconnecter."
         st.rerun()
+
+    elif st.session_state.get("restoring"):
+        st.error("Vérification de la session impossible. Réessayez dans un instant.")
+        if st.button("Réessayer"):
+            st.rerun()
+        st.stop()
 
 user = st.session_state.user
 if user is None:
