@@ -5,7 +5,7 @@ import math
 import os
 import tempfile
 import subprocess
-from catboost import CatBoostRegressor
+from estate.regression import LogCatBoost
 from sklearn.compose import TransformedTargetRegressor
 from lightgbm import LGBMRegressor
 from xgboost import XGBRegressor
@@ -48,7 +48,7 @@ def split(frame, fraction, seed):
 
 
 def cat_model(seed, depth, learning_rate):
-    return CatBoostRegressor(
+    return LogCatBoost(
         random_seed=seed,
         depth=depth,
         learning_rate=learning_rate,
@@ -62,6 +62,8 @@ def cat_model(seed, depth, learning_rate):
 
 
 def log_target(estimator):
+    if isinstance(estimator, LogCatBoost):
+        return estimator
     return TransformedTargetRegressor(
         regressor=estimator, func=np.log, inverse_func=np.exp
     )
@@ -171,7 +173,7 @@ def train(data, config, output):
         )
         pipeline = make_pipeline(preprocess, estimator)
         if name == "catboost":
-            pipeline = log_target(estimator)
+            pipeline = estimator
         elif name in ("xgboost", "lightgbm"):
             pipeline = log_target(pipeline)
         with mlflow.start_run(run_name=name) as run:
@@ -313,3 +315,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
