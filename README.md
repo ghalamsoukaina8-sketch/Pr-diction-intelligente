@@ -10,6 +10,7 @@ Double-cliquez sur **Release.cmd** avec Docker Desktop démarré. Le lanceur uti
 - [Swagger](http://127.0.0.1:18090/docs) expose le contrat HTTP. Les estimations nécessitent une session.
 - [MLflow](http://127.0.0.1:5005) contient les runs de **emsi-real-estate**, dans `runtime/mlflow.db`. Les anciens artefacts locaux dans `mlruns` dépendent du chemin du projet.
 - [Santé](http://127.0.0.1:18090/ready) vérifie le modèle et la base. [Métriques Prometheus](http://127.0.0.1:18090/metrics/) expose la durée par route et statut.
+- [Grafana](http://127.0.0.1:3015/d/estate) affiche la disponibilité, le trafic, la latence p95 et les erreurs serveur. Les accès figurent dans `runtime/access.txt`. [Prometheus](http://127.0.0.1:9095/targets) collecte les métriques toutes les dix secondes via Docker Desktop. Le graphique de latence nécessite des estimations récentes.
 - **Administration → Utilisateurs** permet de confirmer l’identité des nouveaux inscrits. Sans SMTP, vérifiez leur identité directement avant de valider. Pour activer la vérification par e-mail et la récupération du mot de passe, renseignez les variables SMTP dans `.env`, puis redémarrez les processus. Les jetons restent dans la session Streamlit. Un rechargement complet peut demander une nouvelle connexion.
 
 ### Installation sur un nouveau PC
@@ -31,9 +32,12 @@ py -3.13 -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m scripts.verify_release
+.\.venv\Scripts\python.exe -m scripts.model_report
 ```
 
 La seconde commande crée une sauvegarde PostgreSQL sous `runtime`, la restaure dans une base temporaire, vérifie 40 estimations avec quatre requêtes simultanées et supprime la copie. Elle nécessite les identifiants administrateur valides dans l’environnement local. Protégez les sauvegardes comme la base principale. Les anciennes données SQLite restent dans leurs fichiers d’origine, séparées de la base d’exploitation.
+
+La troisième commande recalcule la MAE sur le fichier vérifié, ajoute les graphiques et les importances au dossier `diagnostics` du run MLflow et compare les surfaces observées aux déciles d’entraînement. À partir de 100 estimations du modèle actif, une distance de variation totale supérieure à 0,20 signale une distribution à examiner. Ce seuil est exploratoire. Le suivi de l’erreur en exploitation exige des prix réels observés ultérieurement.
 
 ### Modèles et traçabilité
 
