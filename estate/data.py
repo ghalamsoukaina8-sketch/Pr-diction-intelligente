@@ -42,5 +42,6 @@ def load_listings(path: Path, config):
     for column in ["bedrooms", "bathrooms"]:
         values = frame[column]
         frame[column] = values.where(values.between(0, 20) & values.mod(1).eq(0))
-    frame = frame.drop_duplicates().reset_index(drop=True)
+    frame = frame.drop_duplicates()
+    frame.index = (frame.index + 1).rename("source_record")
     return frame, {"raw": raw_count, "usable": len(frame), "excluded": raw_count - len(frame)}

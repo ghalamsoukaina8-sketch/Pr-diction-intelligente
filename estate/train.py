@@ -1,34 +1,33 @@
 import argparse
-import sys
 import hashlib
 import json
 import math
 import os
-import tempfile
 import subprocess
-from estate.regression import LogCatBoost
-from sklearn.compose import TransformedTargetRegressor
-from lightgbm import LGBMRegressor
-from xgboost import XGBRegressor
-import optuna
-from sklearn.model_selection import GroupKFold
+import sys
+import tempfile
 from pathlib import Path
 
 import joblib
 import mlflow
 import mlflow.sklearn
 import numpy as np
+import optuna
+from lightgbm import LGBMRegressor
 from mlflow.models import infer_signature
-from sklearn.compose import ColumnTransformer
+from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
-from sklearn.model_selection import GroupShuffleSplit
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from xgboost import XGBRegressor
 
 from estate.data import CATEGORICAL, FEATURES, NUMERIC, load_listings
+from estate.lineage import log_snapshot, screen, snapshot
+from estate.regression import LogCatBoost
 
 
 def scores(actual, predicted):
@@ -112,6 +111,9 @@ def train(data, config, output):
         seed + 1,
     )
     selection, calibration = split(validation, 0.5, seed + 2)
+    fit, quarantine = screen(fit, config)
+    parts = {"training": fit, "selection": selection, "calibration": calibration, "test": test}
+    manifest = snapshot(parts, quarantine, digest, counts, config, output.parent)
     x_fit = fit[FEATURES]
     if "tuning_results" in config:
         trials = config["tuning_results"]
@@ -184,11 +186,15 @@ def train(data, config, output):
         elif name in ("xgboost", "lightgbm"):
             pipeline = log_target(pipeline)
         with mlflow.start_run(run_name=name) as run:
+            log_snapshot(manifest, parts, data)
             mlflow.set_tag("mlflow.source.git.commit", revision)
             mlflow.log_dict(estimator.get_params(), "parameters.json")
             if name == "catboost":
                 mlflow.log_params(best["params"])
-                mlflow.log_metric("cv_mae", best["mae"])
+                if "tuning_results" not in config:
+                    mlflow.log_metric("cv_mae", best["mae"])
+                else:
+                    mlflow.set_tag("tuning", "reused historical trials")
                 mlflow.log_dict(trials, "tuning.json")
             pipeline.fit(x_fit, fit.price)
             validation_scores = scores(
@@ -247,6 +253,7 @@ def train(data, config, output):
         **{key: str(fit[key].mode().iloc[0]) for key in CATEGORICAL},
     }
     report = {
+        "dataset_version": manifest["version"],
         "experiment_id": experiment.experiment_id,
         "git_sha": revision,
         "baseline_scores": scores(test.price, reference),
@@ -264,12 +271,12 @@ def train(data, config, output):
         "radius_mad": radius,
         "target_coverage": config["coverage"],
         "test_coverage": float(signed_error.abs().le(intervals).mean()),
-        "split_rows": dict(
-            fit=len(fit),
-            selection=len(selection),
-            calibration=len(calibration),
-            test=len(test),
-        ),
+        "split_rows": {
+            "fit": len(fit),
+            "selection": len(selection),
+            "calibration": len(calibration),
+            "test": len(test),
+        },
     }
     with mlflow.start_run(run_id=run_id):
         mlflow.log_dict(config, "train.json")
