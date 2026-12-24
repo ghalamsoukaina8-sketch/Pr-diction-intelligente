@@ -42,3 +42,32 @@ Chaque estimation contient le run MLflow. L’audit associe l’identifiant de r
 ### Automatisation
 
 GitHub Actions vérifie les tests, la couverture, les migrations PostgreSQL et la construction Docker. Le workflow d’entraînement est manuel et utilise un stockage MLflow temporaire sur le runner. La publication GHCR est réservée aux tags v* après réussite des contrôles. La configuration locale utilise Compose pour PostgreSQL et Python pour les services. Le fichier compose.yaml décrit une pile isolée distincte avec son propre stockage. Les travaux Ames Housing restent dans alternative_ml_experiment et concernent le marché américain.
+
+## Traçabilité des données et contrôle des prix
+
+Le script scripts/download_data.py fixe la révision GitHub et le SHA-256 du CSV.
+Chaque entraînement conserve le numéro de chaque enregistrement source (à partir
+de 1, hors en-tête). Après dédoublonnage, ce numéro désigne la première occurrence.
+Le découpage par groupes précède le contrôle de prix. Seul le lot d'apprentissage
+écarte les prix hors de 1 000 à 50 000 MAD/m² inclus et le prix suspect 9 999 999 MAD.
+Ces seuils sont des hypothèses à valider. Aucun prix source n'est réécrit.
+
+Le répertoire datasets/<version> à côté du modèle contient training.csv, selection.csv,
+calibration.csv, test.csv, quarantine.csv et manifest.json. La version dépend du
+contenu des lots, du fichier brut et des règles. Une modification locale d'un lot
+est détectée lors de sa régénération. Conserver ces dossiers hors Git et les
+sauvegarder séparément. MLflow conserve les empreintes et les métadonnées, pas
+une sauvegarde complète des fichiers. Pour retrouver un lot, consulter le tag
+dataset_version et l'artefact dataset/manifest.json. Le modèle gagnant conserve
+aussi train.json. Pour reproduire la comparaison à paramètres constants, utiliser
+la configuration train.json du gagnant v1 avec les seuils de configs/train.json
+et conserver tuning_results. Sans ces essais historiques, Optuna relance la recherche.
+
+Pour rapprocher les erreurs du modèle initial et les enregistrements de test,
+exécuter depuis la racine avec l'environnement Python du projet activé.
+
+    python -m scripts.audit_prices runtime/datasets/<version> runtime/review-listings.csv runtime/audit44.csv
+
+Le run v2 contient dataset/audit44.csv et dataset/comparison.json. Les prix sont
+des prix demandés. Les 44 erreurs ont guidé le diagnostic et restent dans le test.
+Valider sur de nouvelles annonces indépendantes avant une promotion.
