@@ -1,4 +1,5 @@
 import argparse
+import sys
 import hashlib
 import json
 import math
@@ -112,7 +113,13 @@ def train(data, config, output):
     )
     selection, calibration = split(validation, 0.5, seed + 2)
     x_fit = fit[FEATURES]
-    study = tune(fit, seed)
+    if "tuning_results" in config:
+        trials = config["tuning_results"]
+        best = min(trials, key=lambda entry: entry["mae"])
+    else:
+        study = tune(fit, seed)
+        trials = [{"params": t.params, "mae": t.value} for t in study.trials]
+        best = min(trials, key=lambda entry: entry["mae"])
     revision = (
         os.getenv("GIT_SHA")
         or subprocess.run(
@@ -120,7 +127,7 @@ def train(data, config, output):
         ).stdout.strip()
     )
     models = {
-        "catboost": cat_model(seed, **study.best_params),
+        "catboost": cat_model(seed, **best["params"]),
         "xgboost": XGBRegressor(
             n_estimators=350,
             max_depth=6,
@@ -146,7 +153,7 @@ def train(data, config, output):
             max_iter=100, random_state=seed
         ),
     }
-    mlflow.set_experiment("emsi-real-estate")
+    experiment = mlflow.set_experiment("emsi-real-estate")
     results = {}
     for name, estimator in models.items():
         if name == "gradient_boosting":
@@ -180,18 +187,15 @@ def train(data, config, output):
             mlflow.set_tag("mlflow.source.git.commit", revision)
             mlflow.log_dict(estimator.get_params(), "parameters.json")
             if name == "catboost":
-                mlflow.log_params(study.best_params)
-                mlflow.log_metric("cv_mae", study.best_value)
-                mlflow.log_dict(
-                    [{"params": t.params, "mae": t.value} for t in study.trials],
-                    "tuning.json",
-                )
+                mlflow.log_params(best["params"])
+                mlflow.log_metric("cv_mae", best["mae"])
+                mlflow.log_dict(trials, "tuning.json")
             pipeline.fit(x_fit, fit.price)
             validation_scores = scores(
                 selection.price, pipeline.predict(selection[FEATURES]).clip(0)
             )
             results[name] = (validation_scores, pipeline, run.info.run_id)
-            mlflow.log_params({"model": name, "dataset_sha256": digest, **config})
+            mlflow.log_params({"model": name, "dataset_sha256": digest, **{k:v for k,v in config.items() if k != "tuning_results"}})
             mlflow.log_metrics(
                 {f"selection_{key}": value for key, value in validation_scores.items()}
             )
@@ -243,6 +247,7 @@ def train(data, config, output):
         **{key: str(fit[key].mode().iloc[0]) for key in CATEGORICAL},
     }
     report = {
+        "experiment_id": experiment.experiment_id,
         "git_sha": revision,
         "baseline_scores": scores(test.price, reference),
         "missing_age_scores": scores(
@@ -304,6 +309,8 @@ def train(data, config, output):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data/raw/Appartements.csv"))
     parser.add_argument("--config", type=Path, default=Path("configs/train.json"))
