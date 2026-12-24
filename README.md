@@ -5,7 +5,7 @@ Projet 05 · EMSI Tanger · Estimation du prix d’annonce d’un appartement au
 
 ## Version Windows · release/v1.0.0
 
-Double-cliquez sur **Release.cmd** avec Docker Desktop démarré. Le lanceur utilise la base PostgreSQL du projet, applique les migrations et ouvre [Streamlit](http://127.0.0.1:8510). Les identifiants initiaux sont locaux dans `runtime/access.txt`. Conservez `runtime/release.env` pour les prochains démarrages. Ces fichiers contiennent des secrets.
+Double-cliquez sur **Release.cmd** pour démarrer Docker Desktop et les services locaux. Le lanceur utilise la base PostgreSQL du projet, applique les migrations et ouvre [Streamlit](http://127.0.0.1:8510). Les identifiants initiaux sont locaux dans `runtime/access.txt`. Conservez `runtime/release.env` pour les prochains démarrages. Ces fichiers contiennent des secrets.
 
 - [Swagger](http://127.0.0.1:18090/docs) expose le contrat HTTP. Les estimations nécessitent une session.
 - [MLflow](http://127.0.0.1:5005) contient les runs de **emsi-real-estate**, dans `runtime/mlflow.db`. Les anciens artefacts locaux dans `mlruns` dépendent du chemin du projet.
@@ -15,17 +15,9 @@ Double-cliquez sur **Release.cmd** avec Docker Desktop démarré. Le lanceur uti
 
 ### Installation sur un nouveau PC
 
-Utilisez Python 3.13 et Docker Desktop avec les conteneurs Linux. Exécutez ces commandes depuis la racine du dépôt. Le premier lancement prépare PostgreSQL et MLflow, puis indique qu’un modèle doit être entraîné.
+Installez Python 3.13 avec le lanceur Windows, Git et Docker Desktop avec le moteur Linux. Double-cliquez sur **Release.cmd**. Le script prépare l’environnement Python, lance les services, puis vérifie la disponibilité de l’API et la collecte Prometheus avant d’ouvrir le navigateur. Si aucun modèle n’est présent, le premier lancement télécharge les annonces, entraîne les modèles et applique les critères de promotion. Prévoyez un accès Internet et plusieurs minutes pour ce premier lancement.
 
-```powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe scripts/download_data.py
-.\.venv\Scripts\python.exe -m scripts.release
-.\.venv\Scripts\python.exe -m estate.train
-.\.venv\Scripts\python.exe -m scripts.promote
-.\Release.cmd
-```
+Dans **Prometheus → Query**, saisissez `up{job="estate"}` puis cliquez sur **Execute**. La valeur 1 indique que la dernière collecte a réussi. Pour consulter le nombre de requêtes par route depuis le lancement du processus API, utilisez `sum by (route) (estate_request_seconds_count)`. Le tableau Grafana présente les graphiques préconfigurés.
 
 ### Validation et exploitation
 

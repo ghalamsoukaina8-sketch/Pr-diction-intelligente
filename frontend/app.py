@@ -1,6 +1,6 @@
-"""Interface client. Le fichier estate/ui.py de Bilal n'est pas modifié."""
+"""Interface Streamlit pour les estimations et l’administration."""
 
-import json
+from html import escape
 import math
 import os
 from datetime import datetime
@@ -24,7 +24,30 @@ st.set_page_config(page_title="Estimation immobilière", page_icon="🏠", layou
 st.markdown(
     """
     <style>
-    .block-container {padding-top: 1.5rem; max-width: 1100px;}
+    [data-testid="stMainBlockContainer"] {padding: 3.8rem clamp(1rem,4vw,5rem) 4rem; max-width: 1580px;}
+    [data-testid="stSidebar"] {border-right: 1px solid #dce5e9;}
+    [data-testid="stSidebarUserContent"] {padding-top: 0.5rem;}
+    [data-testid="stSidebar"] button {justify-content: flex-start; border-radius: 9px;}
+    [data-testid="stSidebar"] button p {font-weight: 550;}
+    .account {overflow-wrap:anywhere; font-size:.9rem; line-height:1.6; margin: .3rem 0;}
+    .account strong {display:block; font-size:1.06rem;}
+    .account small {display:block; color:#146750; font-weight:600;}
+    [data-testid="stMetric"] {container-type:inline-size; min-width:0;}
+    [data-testid="stMetricValue"], [data-testid="stMetricValue"] *,
+    [data-testid="stMetricLabel"] p {
+        white-space:normal !important; overflow:visible !important; text-overflow:clip !important;
+        overflow-wrap:anywhere; height:auto !important; max-height:none !important;
+    }
+    [data-testid="stMetricValue"], [data-testid="stMetricValue"] * {
+        font-size:clamp(1rem,11cqi,1.85rem) !important;
+        line-height:1.24; font-weight:600; font-variant-numeric:tabular-nums;
+    }
+    @media(max-width:1150px) {
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) {
+            flex-wrap:wrap;
+        }
+        [data-testid="stColumn"]:has([data-testid="stMetric"]) {min-width:min(100%, 215px);}
+    }
     div[data-testid="stMetric"] {
         background: #f8fafc;
         border: 1px solid #e2e8f0;
@@ -382,13 +405,12 @@ def render_estimation(user):
                 if outcome.get("demo"):
                     st.info("Réessayez lorsque le service sera disponible.")
             else:
-                price_col, range_col = st.columns(2)
-                price_col.metric("Prix estimé", format_mad(outcome["price_mad"]))
+                st.metric("Prix estimé", format_mad(outcome["price_mad"]))
                 if outcome["range_mad"]:
                     low, high = outcome["range_mad"]
-                    range_col.metric("Fourchette", f"{format_mad(low)} – {format_mad(high)}")
+                    st.metric("Fourchette", f"{format_mad(low)} – {format_mad(high)}")
                 else:
-                    range_col.metric("Fourchette", "Non communiquée")
+                    st.metric("Fourchette", "Non communiquée")
                 st.metric("Prix au m²", format_mad(outcome["price_mad"] / payload["surface"]))
                 st.caption(f"Estimation {outcome['id']} · Modèle {outcome['model_version']}")
                 if outcome["shap"]:
@@ -1482,13 +1504,19 @@ def render_admin_audits():
                     else "—"
                 ),
                 "IP": item.get("ip_address") or "—",
-                "Métadonnées": json.dumps(item.get("metadata") or {}, ensure_ascii=False),
+
             }
             for item in items
         ],
         hide_index=True,
         width="stretch",
     )
+    if items:
+        with st.expander("Détails d’un événement"):
+            events = {item["id"]: item for item in items}
+            event = st.selectbox("Événement", list(events),
+                                 format_func=lambda i: f"#{i} · {events[i]['action']}")
+            st.json(events[event])
     export_col, download_col = st.columns(2)
     with export_col:
         if st.button("Préparer l'export CSV", key="audit_export_prepare"):
@@ -1536,14 +1564,13 @@ def render_admin(user):
         key="admin_tabs",
         on_change=_save_admin_tab,
     )
-    with users_tab:
-        render_admin_users()
-    with history_tab:
-        render_admin_estimates()
-    with stats_tab:
-        render_admin_stats()
-    with audit_tab:
-        render_admin_audits()
+    for tab, render in zip(
+        (users_tab, history_tab, stats_tab, audit_tab),
+        (render_admin_users, render_admin_estimates, render_admin_stats, render_admin_audits),
+    ):
+        if tab.open:
+            with tab:
+                render()
 
 
 # ---------------------------------------------------------------------------
@@ -1569,10 +1596,29 @@ if user is None:
     render_auth()
 else:
     with st.sidebar:
-        st.markdown("### Mon compte")
-        st.markdown(f"**{user.get('full_name') or user['email']}**")
-        st.caption(user["email"])
-        st.caption("Rôle : Administrateur" if user.get("role") == "admin" else "Rôle : Utilisateur")
+        st.markdown("### Immobilier Maroc")
+        pages = {"Estimation": ":material/home_work:"}
+        if user["role"] == "admin":
+            pages["Administration"] = ":material/dashboard:"
+        page = st.session_state.get("nav_page", st.query_params.get("page", "Estimation"))
+        if page not in pages:
+            page = "Estimation"
+        for label, icon in pages.items():
+            if st.button(label, icon=icon, width="stretch", key=f"nav_{label}",
+                         type="primary" if page == label else "tertiary"):
+                st.session_state.nav_page = label
+                st.rerun()
+        if user["role"] == "admin":
+            with st.expander("Suivi des services"):
+                st.link_button("Grafana · performances", "http://127.0.0.1:3015/d/estate", width="stretch")
+                st.link_button("Prometheus · disponibilité", "http://127.0.0.1:9095/targets", width="stretch")
+                st.link_button("MLflow · entraînements", "http://127.0.0.1:5005/#/experiments/1", width="stretch")
+        st.divider()
+        role = "Administrateur" if user["role"] == "admin" else "Utilisateur"
+        st.markdown(
+            f'<div class="account"><strong>{escape(user.get("full_name") or role)}</strong>'
+            f'{escape(user["email"])}<small>{role}</small></div>', unsafe_allow_html=True,
+        )
         with st.expander("Modifier mon profil"):
             name = st.text_input("Nom", value=user.get("full_name", ""))
             if st.button("Enregistrer le profil"):
@@ -1585,20 +1631,6 @@ else:
         if st.session_state.get("flash"):
             st.info(st.session_state.get("flash"))
             st.session_state.pop("flash", None)
-        if user.get("role") == "admin":
-            st.divider()
-            if "nav_page" not in st.session_state:
-                requested_page = st.query_params.get("page")
-                st.session_state.nav_page = (
-                    requested_page
-                    if requested_page in ("Estimation", "Administration")
-                    else "Estimation"
-                )
-            page = st.radio("Navigation", ["Estimation", "Administration"], key="nav_page")
-        else:
-            st.session_state.pop("nav_page", None)
-            page = "Estimation"
-
     if st.query_params.get("page") != page:
         st.query_params["page"] = page
 
@@ -1606,6 +1638,3 @@ else:
         render_admin(user)
     else:
         render_estimation(user)
-
-
-    st.caption(f"Service consulté : {os.getenv('API_URL', 'http://localhost:8000')}")

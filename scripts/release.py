@@ -1,5 +1,6 @@
 """Start the Windows application, PostgreSQL and the persistent MLflow server."""
 import os
+import json
 import secrets
 import subprocess
 import sys
@@ -66,23 +67,66 @@ def serve(name, url, args):
     raise RuntimeError(f"Startup failed. See {log}")
 
 
+def ensure_docker():
+    def running():
+        try:
+            return subprocess.run(["docker", "info"], capture_output=True, timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if running():
+        return
+    print("Démarrage de Docker Desktop…")
+    subprocess.Popen([str(Path(os.environ["ProgramFiles"]) / "Docker/Docker/Docker Desktop.exe")],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+    for _ in range(60):
+        time.sleep(2)
+        if running():
+            return
+    raise RuntimeError("Docker Desktop indisponible. Vérifiez le moteur Linux.")
+
+
+def check_services():
+    query = "http://127.0.0.1:9095/api/v1/query?query=up%7Bjob%3D%22estate%22%7D"
+    for _ in range(30):
+        try:
+            with urlopen(query, timeout=3) as response:
+                targets = json.load(response)["data"]["result"]
+            if any(t["value"][1] == "1" for t in targets) and available("http://127.0.0.1:3015/api/health"):
+                return
+        except OSError:
+            pass
+        time.sleep(2)
+    raise RuntimeError("Vérifiez Prometheus et Grafana avec docker compose -f compose.db.yaml ps")
+
+
 def main():
     configure()
+    ensure_docker()
+    print("PostgreSQL, Prometheus et Grafana…")
     subprocess.run(["docker", "compose", "--env-file", str(ENV), "-f", "compose.db.yaml",
                     "up", "-d", "--wait"], check=True)
     subprocess.run([PYTHON, "-m", "alembic", "upgrade", "head"], check=True)
+    print("MLflow et modèle…")
     serve("mlflow", "http://127.0.0.1:5005/health", [
         "mlflow", "server", "--host", "127.0.0.1", "--port", "5005", "--workers", "1",
         "--backend-store-uri", "sqlite:///runtime/mlflow.db", "--artifacts-destination", "./runtime/mlartifacts",
     ])
     if not Path(os.environ["MODEL_PATH"]).exists():
-        print("Database and MLflow ready. Train and promote a model, then run Release.cmd.")
-        return
+        if not (RUNTIME / "candidate.joblib").exists():
+            print("Premier entraînement en cours…")
+            subprocess.run([PYTHON, "scripts/download_data.py"], check=True)
+            subprocess.run([PYTHON, "-X", "utf8", "-m", "estate.train"], check=True)
+        subprocess.run([PYTHON, "-m", "scripts.promote"], check=True)
+    print("API et interface…")
     serve("api", "http://127.0.0.1:18090/ready", ["uvicorn", "estate.api:app", "--port", "18090"])
     serve("ui", "http://127.0.0.1:8510/_stcore/health", [
         "streamlit", "run", "frontend/app.py", "--server.address", "127.0.0.1",
         "--server.port", "8510", "--server.headless", "true",
     ])
+    print("Vérification des métriques…")
+    check_services()
+    print("Application prête : http://127.0.0.1:8510")
     webbrowser.open("http://127.0.0.1:8510")
 
 
