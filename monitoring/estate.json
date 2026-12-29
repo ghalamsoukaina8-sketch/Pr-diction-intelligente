@@ -1,0 +1,120 @@
+{
+  "uid": "estate",
+  "title": "Immobilier · Exploitation",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Disponibilité de l’API",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "estate-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"estate\"}",
+          "legendFormat": "Disponibilité de l’API"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Requêtes par seconde",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "estate-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(estate_request_seconds_count[2m]))",
+          "legendFormat": "Requêtes par seconde"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Latence p95 des estimations",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "estate-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(estate_request_seconds_bucket{route=\"/prices/predict\"}[5m])))",
+          "legendFormat": "Latence p95 des estimations"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Erreurs serveur sur 5 min",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "estate-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(estate_request_seconds_count{status=~\"5..\"}[5m])) or vector(0)",
+          "legendFormat": "Erreurs serveur sur 5 min"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      }
+    }
+  ]
+}

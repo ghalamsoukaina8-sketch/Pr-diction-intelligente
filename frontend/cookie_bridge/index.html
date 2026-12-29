@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      function sendMessage(type, payload) {
+        window.parent.postMessage(
+          { isStreamlitMessage: true, type: type, ...(payload || {}) },
+          "*"
+        );
+      }
+
+      window.addEventListener("message", function (event) {
+        if (!event.data || event.data.type !== "streamlit:render") {
+          return;
+        }
+        var args = event.data.args || {};
+        var name = args.name;
+        var value = args.value || "";
+        var maxAge = Number(args.max_age || 0);
+        try {
+          if (name) {
+            if (!value || maxAge <= 0) {
+              document.cookie =
+                name + "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax";
+            } else {
+              document.cookie =
+                name +
+                "=" +
+                encodeURIComponent(value) +
+                "; Path=/; Max-Age=" +
+                Math.floor(maxAge) +
+                "; SameSite=Lax";
+            }
+          }
+          sendMessage("streamlit:setComponentValue", {
+            value: { saved: true, name: name || "" },
+            dataType: "json",
+          });
+        } catch (error) {
+          sendMessage("streamlit:setComponentValue", {
+            value: { saved: false, error: String(error) },
+            dataType: "json",
+          });
+        }
+        sendMessage("streamlit:setFrameHeight", { height: 0 });
+      });
+
+      sendMessage("streamlit:setFrameHeight", { height: 0 });
+      sendMessage("streamlit:componentReady", { apiVersion: 1 });
+    </script>
+  </body>
+</html>

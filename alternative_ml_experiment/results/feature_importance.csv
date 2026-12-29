@@ -1,0 +1,16 @@
+feature,importance
+numeric__Overall Qual,0.5351158571817756
+numeric__Gr Liv Area,0.1518115095967336
+numeric__Total Bsmt SF,0.09417965043105354
+numeric__Garage Cars,0.04577093051026672
+numeric__Year Built,0.0336994956670769
+numeric__Lot Area,0.02077601422208161
+numeric__Year Remod/Add,0.016358962652143413
+numeric__Fireplaces,0.015402680645883082
+numeric__Garage Area,0.01224861108653161
+numeric__Full Bath,0.011258877311514913
+numeric__Overall Cond,0.008576535317496097
+categorical__Kitchen Qual_Ex,0.007978024135037025
+categorical__Kitchen Qual_Gd,0.006693887997771364
+numeric__Mas Vnr Area,0.006025999287624837
+numeric__Lot Frontage,0.004251076003203825
